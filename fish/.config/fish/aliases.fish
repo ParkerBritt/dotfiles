@@ -1,13 +1,13 @@
 alias la='ls -a --icons'
 alias logout='qdbus org.kde.ksmserver /KSMServer logout 0 0 0'
-alias ll='eza -alh --icons'
-alias lc='eza -alh -snew --icons'
+alias ll='eza -alh --icons always'
+alias lc='eza -alh -snew --icons always'
 alias vim='nvim'
 alias v='vim'
 alias top='btop'
-alias fetch='fastfetch --os-key "  "$DISTRO_ICON'
+alias fetch='fastfetch'
 alias ..='cd ..'
-alias ls='eza --icons'
+alias ls='eza --icons always'
 alias files='nohup thunar > /dev/null 2>&1 &'
 alias calc="qalc"
 alias yay="yay --color always"
@@ -56,6 +56,6 @@ alias ...='cd ../..'
 alias ....='cd ../../..'
 
 # distro specific aliases
-if test "$DISTRO_NAME" = "nixos"
-    source $HOME/.config/fish/nix/aliases.fish    
+if test "$DISTRO_NAME" = nixos
+    source $HOME/.config/fish/nix/aliases.fish
 end
