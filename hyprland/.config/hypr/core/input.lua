@@ -1,30 +1,28 @@
+-- See https://wiki.hypr.land/configuring/core/config-options/
 hl.config({
     input = {
-        kb_layout  = "us",
-        kb_variant = "",
-        kb_model   = "",
-        kb_options = "",
-        kb_rules   = "",
+        kb_layout = "us",
+        repeat_rate = 40, -- repeats per second
+        repeat_delay = 250, -- ms before repeating starts
 
         follow_mouse = 1,
-
-        sensitivity = 0, -- -1.0 - 1.0, 0 means no modification.
+        sensitivity = 0.66, -- -1.0 - 1.0, 0 means no modification
+        accel_profile = "flat",
 
         touchpad = {
-            natural_scroll = false,
+            natural_scroll = true,
+            scroll_factor = 0.2,
         },
+    },
+
+    gestures = {
+        workspace_swipe_forever = true, -- one swipe can cross several workspaces
     },
 })
 
+-- See https://wiki.hypr.land/configuring/core/binds/gestures/
 hl.gesture({
     fingers = 3,
     direction = "horizontal",
-    action = "workspace"
-})
-
--- Example per-device config
--- See https://wiki.hypr.land/configuring/core/devices/ for more
-hl.device({
-    name        = "epic-mouse-v1",
-    sensitivity = -0.5,
+    action = "workspace",
 })
