@@ -13,7 +13,7 @@ hl.bind(mod .. " + P",      hl.dsp.exec_cmd("hyprpicker -a"),        { descripti
 hl.bind(mod .. " + SHIFT + S",        hl.dsp.exec_cmd([[grim -g "$(slurp)" - | wl-copy]]), { description = "Screenshot area to clipboard" })
 hl.bind(mod .. " + CTRL + SHIFT + S", hl.dsp.exec_cmd([[grim -g "$(slurp)" ~/Pictures/screenshot-$(date +%Y%m%d-%H%M%S).png]]), { description = "Screenshot area to file" })
 
--- Session and windows
+-- Windows
 hl.bind(mod .. " + CTRL + Q",  hl.dsp.exit(),                                    { description = "Exit Hyprland" })
 hl.bind(mod .. " + C",         hl.dsp.window.close(),                            { description = "Close window" })
 hl.bind(mod .. " + M",         hl.dsp.window.fullscreen({ mode = "maximized" }),  { description = "Maximize window" })
@@ -57,7 +57,6 @@ hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_S
 hl.bind("XF86AudioMicMute",     hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),   { locked = true, repeating = true })
 hl.bind("XF86MonBrightnessUp",  hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%+"),                  { locked = true, repeating = true })
 hl.bind("XF86MonBrightnessDown",hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%-"),                  { locked = true, repeating = true })
-
 -- Requires playerctl
 hl.bind("XF86AudioNext",  hl.dsp.exec_cmd("playerctl next"),       { locked = true })
 hl.bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
