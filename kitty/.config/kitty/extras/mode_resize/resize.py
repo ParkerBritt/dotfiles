@@ -1,4 +1,4 @@
-# Moves the divider next to the current split: map h kitten extras/mode_resize.py left
+# Moves the divider next to the current split: map h kitten extras/mode_resize/resize.py left
 from kittens.tui.handler import result_handler
 
 
