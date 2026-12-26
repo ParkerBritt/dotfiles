@@ -1,24 +1,21 @@
 set fish_greeting
-source $HOME/.config/fish/env_vars.fish
-
-# Set the cursor shapes for the different vi modes.
-set fish_cursor_default block
-set fish_cursor_insert line blink
-set fish_cursor_replace_one underscore
+source $__fish_config_dir/env_vars.fish
 
 # User specific environment
 
 if status is-interactive
     # Commands to run in interactive sessions can go here
-    source $HOME/.config/fish/aliases.fish
-    source $HOME/.config/fish/keybinds.fish
+    source $__fish_config_dir/aliases.fish
+    source $__fish_config_dir/keybinds.fish
 
     # zellij
     set -gx ZELLIJ_AUTO_EXIT true
     $HOME/.config/zellij/scripts/install-plugins.sh
     eval (zellij setup --generate-auto-start fish | string collect)
 
-    starship init fish | source
+    # Getting full starship init and skipping right prompt shave off a couple ms on startup
+    starship init fish --print-full-init | source
+    functions -e fish_right_prompt # Erase empty prompt function
 
     # rand-colorscript
 
