@@ -1,6 +1,6 @@
 {
   "layer": "top", "position": "top",
-  "modules-left": ["hyprland/window","custom/logo", "clock"],
+  "modules-left": ["hyprland/window", "clock"],
   "modules-center": [  "hyprland/workspaces",],
   "modules-right": ["group/tray_grp", "group/status_items" ],
   "reload_style_on_change":true,
@@ -18,12 +18,6 @@
         "network", "pulseaudio", "battery"
     ]
 },
-
-  "custom/logo": {
-    "format": "{}",
-    "exec": "~/.config/waybar/scripts/distro-icon.sh",
-    "return-type": "json"
-  },
 
 "tray": {
     "icon-size": 15,

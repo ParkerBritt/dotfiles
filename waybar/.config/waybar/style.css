@@ -20,11 +20,6 @@ window#waybar.fullscreen{
 }
 
 
-#custom-logo {
-  padding-right: 10px;
-}
-
-
 .modules-right {
   background: transparent;
   margin-right: 10px;
