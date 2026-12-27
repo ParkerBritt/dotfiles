@@ -16,6 +16,7 @@ BLUE, LIGHT, WHITE = 0x4F95C8, 0x86BBD8, 0xFFFFFF
 
 kitty_set_geometry = Window.set_geometry
 ripples = {}
+seen_os_windows = set()
 
 
 def blend(first, second, amount):
@@ -118,6 +119,9 @@ class Ripple:
 def set_geometry(window, geometry):
     # Remove the dots before a resize, so they don't wrap onto new lines
     is_new = window.geometry.xnum == 0 and Path(window.child.argv[0]).name == "fish"
+    if window.os_window_id in seen_os_windows and get_options().env.get("RIPPLE") == "window":
+        is_new = False
+    seen_os_windows.add(window.os_window_id)
     if window.id in ripples:
         ripples[window.id].clear()
     kitty_set_geometry(window, geometry)
