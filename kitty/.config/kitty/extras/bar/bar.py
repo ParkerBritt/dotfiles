@@ -1,15 +1,18 @@
-# Bottom bar: folder on the left, splits in the middle. Modes take over both sides
+# Bottom bar: folder on the left, splits in the middle, git on the right. Modes take over both sides
 import os
+import subprocess
+import time
 
 from kitty.boss import get_boss
-from kitty.fast_data_types import wcswidth
+from kitty.fast_data_types import add_timer, wcswidth
 from kitty.tab_bar import as_rgb
 
 BAR, PILL, TEXT, MUTED = 0x1F252E, 0x343C4A, 0xFFFFFF, 0xA3ADBF
 CAPS = "", ""
 ALIASES = {"v": "nvim", "vim": "nvim"}
 ICONS = {"nvim": "", "claude": "󰫢"}
-TERMINAL, FOLDER = "", "󰉋"
+TERMINAL, FOLDER, BRANCH = "", "󰉋", ""
+CHANGED = 0xF0C884
 FINISHED = ("", 0x99C291)
 FAILED = ("", 0xE07A84)
 MODES = {
@@ -40,6 +43,49 @@ def get_folder(window):
 
 def shorten(text, limit):
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+# Last git check of each folder: time, branch, has changes
+checks = {}
+
+
+def check_git(tab, folder):
+    # Run in the background
+    command = 'git --no-optional-locks -C "$0" status --porcelain --branch | head -2'
+    process = subprocess.Popen(["sh", "-c", command, folder], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+    def collect(timer):
+        if process.poll() is None:
+            add_timer(collect, 0.05, False)
+            return
+
+        # First line is the branch, a second one means changes
+        branch, *changes = process.communicate()[0].splitlines() or [""]
+        branch = branch[3:].removeprefix("No commits yet on ").split("...")[0].split(" ")[0]
+        checks[folder] = time.monotonic(), branch, bool(changes)
+        tab.mark_tab_bar_dirty()
+
+    add_timer(collect, 0.01, False)
+
+
+def side_pieces(tab):
+    window = tab.windows.active_group.windows[-1]
+    folder = window.get_cwd_of_child()
+    if not folder:
+        return [], []
+
+    # Check git after a command, or if the last check is old
+    now = time.monotonic()
+    checked, branch, changed = checks.get(folder, (0, "", False))
+    if checked < max(now - 5, getattr(window, "command_finished", 0)):
+        checks[folder] = now, branch, changed
+        check_git(tab, folder)
+
+    # Folder on the left, branch on the right
+    right = [piece(f"{BRANCH} {shorten(branch, 20)}")] if branch else []
+    if changed:
+        right.append(piece(" ●", CHANGED))
+    return [piece(f"{FOLDER} {shorten(get_folder(window), 20)}")], right
 
 
 def get_label(window):
@@ -104,11 +150,11 @@ def draw_tab(draw_data, screen, tab_data, before, max_title_length, index, is_la
     center = split_pieces(tab, screen.columns - 2 * max(width(left), width(right)))
     start = max(0, (screen.columns - width(center)) // 2)
 
-    # Show the folder if there is room
+    # Show folder and git if there is room
     if not left:
-        folder = [piece(f"{FOLDER} {shorten(get_folder(tab.windows.active_group.windows[-1]), 20)}")]
-        if start >= width(folder) + 3:
-            left = folder
+        left, right = side_pieces(tab)
+        if start < max(width(left), width(right)) + 3:
+            left, right = [], []
 
     # Draw
     draw(screen, 1, left)

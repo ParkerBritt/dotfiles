@@ -1,3 +1,5 @@
+from time import monotonic
+
 from kitty.fast_data_types import current_focused_os_window_id
 
 
@@ -6,6 +8,7 @@ def on_cmd_startstop(boss, window, data):
     window.last_cmd_exit_status = data["exit_status"]
     if not data["is_start"]:
         window.on_bell()
+        window.command_finished = monotonic()  # tells the bar to check git
     window.tabref().mark_tab_bar_dirty()
 
 
