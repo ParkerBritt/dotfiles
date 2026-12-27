@@ -4,11 +4,13 @@ import subprocess
 import time
 
 from kitty.boss import get_boss
-from kitty.fast_data_types import add_timer, wcswidth
+from kitty.fast_data_types import GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, add_timer, wcswidth
 from kitty.tab_bar import as_rgb
+from kitty.tabs import TabManager
 
-BAR, PILL, TEXT, MUTED = 0x1F252E, 0x343C4A, 0xFFFFFF, 0xA3ADBF
+BAR, PILL, LINE, TEXT, MUTED = 0x1F252E, 0x343C4A, 0x4C566A, 0xFFFFFF, 0xA3ADBF
 CAPS = "", ""
+SLIDE_SECONDS = 0.12
 ALIASES = {"v": "nvim", "vim": "nvim"}
 ICONS = {
     "nvim": "",
@@ -28,6 +30,10 @@ MODES = {
     "move": ("󰓡", "Move", 0xD3A8C6, [("hjkl", "swap split"), ("esc", "done")]),
 }
 
+# Keys shown after ctrl+b, and after ctrl+b ?
+SHORTCUTS = [("n", "resize"), ("h", "move"), ("?", "more")]
+MORE_SHORTCUTS = [("r/d", "split"), ("x", "close"), ("m", "max"), ("s", "find"), ("c", "copy")]
+
 
 def piece(text, color=MUTED, back=BAR, bold=False):
     return text, color, back, bold
@@ -44,8 +50,25 @@ def mode_pieces():
     return [piece(f"{icon} {name}", color, bold=True)], right
 
 
+def shortcut_pieces():
+    # Pick the keys to show
+    modes = get_boss().mappings.keyboard_mode_stack
+    pressed = modes[-1].sequence_keys if modes else None
+    shortcuts = []
+    if modes and modes[-1].name == "more":
+        shortcuts = MORE_SHORTCUTS
+    elif pressed and pressed[0].key == ord("b"):
+        shortcuts = SHORTCUTS
+
+    # Draw keycaps
+    pieces = []
+    for key, name in shortcuts:
+        pieces += [piece(CAPS[0], LINE), piece(key, TEXT, LINE, True), piece(CAPS[1], LINE), piece(f" {name} ")]
+    return pieces
+
+
 def get_folder(window):
-    folder = window.get_cwd_of_child() or ""
+    folder = window.child.current_cwd or ""
     return "~" if folder == os.path.expanduser("~") else os.path.basename(folder) or folder
 
 
@@ -78,7 +101,7 @@ def check_git(tab, folder):
 
 def side_pieces(tab):
     window = tab.windows.active_group.windows[-1]
-    folder = window.get_cwd_of_child()
+    folder = window.child.current_cwd
     if not folder:
         return [], []
 
@@ -117,22 +140,78 @@ def split_pieces(tab, columns):
     # Fit labels
     groups = tab.windows.groups
     limit = max(4, min(30, columns // len(groups) - 10))
-    pieces = []
+    pieces, places = [], []
     for group in groups:
         window = group.windows[-1]
         icon, label = get_label(window)
         current = group is tab.windows.active_group
 
-        # Add icon and label, on a pill if it's the current split
-        back = PILL if current else BAR
-        left_end, right_end = CAPS if current else "  "
-        pieces += [piece(left_end, PILL), piece(f" {icon}  ", back=back)]
-        pieces.append(piece(f"{shorten(label, limit)} ", TEXT if current else MUTED, back, current))
+        # Add icon and label
+        left = width(pieces)
+        pieces += [piece(f"  {icon}  "), piece(f"{shorten(label, limit)} ", TEXT if current else MUTED, bold=current)]
         if window.needs_attention:
             mark, color = FAILED if window.last_cmd_exit_status else FINISHED
-            pieces.append(piece(f"{mark} ", color, back))
-        pieces += [piece(right_end, PILL), piece(" ")]
-    return pieces[:-1]
+            pieces.append(piece(f"{mark} ", color))
+        pieces.append(piece(" "))
+        places.append((left, width(pieces), window.id))
+
+        # Add gap
+        pieces.append(piece(" "))
+    return pieces[:-1], places
+
+
+# Where the pill is now, on its way to the current split
+pills = {}
+
+
+def slide_pill(tab, target):
+    # Start a move when the split changes
+    now = time.monotonic()
+    group = tab.windows.active_group.id
+    old_group, start, began, shown = pills.get(tab.id, (group, target, 0, target))
+    if group != old_group:
+        start, began = shown, now
+
+    # Ease towards the target
+    progress = min(1, (now - began) / SLIDE_SECONDS)
+    eased = 1 - (1 - progress) ** 3
+    shown = [old + (new - old) * eased for old, new in zip(start, target)]
+    pills[tab.id] = group, start, began, shown
+
+    # Ask for the next frame
+    if progress < 1:
+        add_timer(lambda timer: tab.mark_tab_bar_dirty(), 0.014, False)
+    return [round(edge) for edge in shown]
+
+
+def add_pill(pieces, left, right):
+    result, column = [], 0
+    for text, color, back, bold in pieces:
+        for letter in text:
+            # Round the ends, unless they are over a letter
+            if column in (left, right - 1) and letter == " ":
+                result.append(piece(CAPS[column != left], PILL))
+            else:
+                result.append(piece(letter, color, PILL if left <= column < right else back, bold))
+            column += wcswidth(letter)
+    return result
+
+
+# Replaces kitty's own clicks: left click goes to a split, the rest do nothing
+click_places = {}
+
+
+def click_bar(manager, x, y, button, modifiers, action):
+    if button != GLFW_MOUSE_BUTTON_LEFT or action != GLFW_PRESS:
+        return
+    bar, boss = manager.tab_bar, get_boss()
+    column = (x - bar.window_geometry.left) // bar.cell_width
+    for left, right, window_id in click_places.get(manager.active_tab.id, []):
+        if left <= column < right:
+            boss.set_active_window(boss.window_id_map[window_id])
+
+
+TabManager.handle_tab_bar_mouse = click_bar
 
 
 def width(pieces):
@@ -156,11 +235,16 @@ def draw_tab(draw_data, screen, tab_data, before, max_title_length, index, is_la
     left, right = mode_pieces()
     if screen.columns - 2 * width(right) < 13 * len(tab.windows.groups):
         right = []  # no room for the mode's keys
-    center = split_pieces(tab, screen.columns - 2 * max(width(left), width(right)))
+    center, places = shortcut_pieces(), []
+    if not center:
+        center, places = split_pieces(tab, screen.columns - 2 * max(width(left), width(right)))
+        current = tab.windows.groups.index(tab.windows.active_group)
+        center = add_pill(center, *slide_pill(tab, places[current][:2]))
     start = max(0, (screen.columns - width(center)) // 2)
+    click_places[tab.id] = [(start + first, start + last, window_id) for first, last, window_id in places]
 
     # Show folder and git if there is room
-    if not left:
+    if places and not left:
         left, right = side_pieces(tab)
         if start < max(width(left), width(right)) + 3:
             left, right = [], []
