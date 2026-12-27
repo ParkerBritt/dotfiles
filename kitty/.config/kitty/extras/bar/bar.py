@@ -10,7 +10,15 @@ from kitty.tab_bar import as_rgb
 BAR, PILL, TEXT, MUTED = 0x1F252E, 0x343C4A, 0xFFFFFF, 0xA3ADBF
 CAPS = "", ""
 ALIASES = {"v": "nvim", "vim": "nvim"}
-ICONS = {"nvim": "", "claude": "󰫢"}
+ICONS = {
+    "nvim": "",
+    "claude": "󰫢",
+    "ssh": "󰒋",
+    **dict.fromkeys(["python", "python3", "uv"], "󰌠"),
+    **dict.fromkeys(["npm", "bun"], "󰎙"),
+    **dict.fromkeys(["podman", "podman-compose", "docker", "distrobox"], "󰡨"),
+    **dict.fromkeys(["dnf", "apt", "pacman", "yay", "paru", "zypper", "brew", "flatpak"], "󰏗"),
+}
 TERMINAL, FOLDER, BRANCH = "", "󰉋", ""
 CHANGED = 0xF0C884
 FINISHED = ("", 0x99C291)
@@ -96,7 +104,8 @@ def get_label(window):
 
     # Title, if the program set its own (fish's starts with the command)
     program = ALIASES.get(words[0], words[0])
-    icon = TERMINAL if window.at_prompt else ICONS.get(program, TERMINAL)
+    name = " ".join(words).removeprefix("sudo ").split()[0]
+    icon = TERMINAL if window.at_prompt else ICONS.get(ALIASES.get(name, name), TERMINAL)
     if not window.at_prompt and not window.title.startswith(words[0]):
         return icon, window.title
 
