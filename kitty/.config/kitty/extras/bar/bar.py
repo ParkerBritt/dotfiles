@@ -10,7 +10,10 @@ from kitty.tabs import TabManager
 
 BAR, PILL, LINE, TEXT, MUTED = 0x1F252E, 0x343C4A, 0x4C566A, 0xFFFFFF, 0xA3ADBF
 CAPS = "", ""
-SLIDE_SECONDS = 0.12
+SLIDE_SECONDS = 0.16
+SWITCH_SECONDS = 0.2
+GATHERED = 0.45  # how far into the switch the pill divides
+GATHERED_WIDTH = 20
 ALIASES = {"v": "nvim", "vim": "nvim"}
 ICONS = {
     "nvim": "",
@@ -22,6 +25,7 @@ ICONS = {
     **dict.fromkeys(["dnf", "apt", "pacman", "yay", "paru", "zypper", "brew", "flatpak"], "󰏗"),
 }
 TERMINAL, FOLDER, BRANCH = "", "󰉋", ""
+KEYBOARD = "󰌌", 0x92B6B4
 CHANGED = 0xF0C884
 FINISHED = ("", 0x99C291)
 FAILED = ("", 0xE07A84)
@@ -50,21 +54,12 @@ def mode_pieces():
     return [piece(f"{icon} {name}", color, bold=True)], right
 
 
-def shortcut_pieces():
-    # Pick the keys to show
+def get_shortcuts():
     modes = get_boss().mappings.keyboard_mode_stack
     pressed = modes[-1].sequence_keys if modes else None
-    shortcuts = []
     if modes and modes[-1].name == "more":
-        shortcuts = MORE_SHORTCUTS
-    elif pressed and pressed[0].key == ord("b"):
-        shortcuts = SHORTCUTS
-
-    # Draw keycaps
-    pieces = []
-    for key, name in shortcuts:
-        pieces += [piece(CAPS[0], LINE), piece(key, TEXT, LINE, True), piece(CAPS[1], LINE), piece(f" {name} ")]
-    return pieces
+        return MORE_SHORTCUTS
+    return SHORTCUTS if pressed and pressed[0].key == ord("b") else []
 
 
 def get_folder(window):
@@ -197,6 +192,110 @@ def add_pill(pieces, left, right):
     return result
 
 
+# How far each tab is from splits (0) to keys (1), when that was, and its keys
+switches = {}
+
+
+def get_switch(tab):
+    now, shortcuts = time.monotonic(), get_shortcuts()
+    progress, moved, shown = switches.get(tab.id, (0, None, []))
+    target = 1 if shortcuts else 0
+
+    # Turn around from where it is if the keys change halfway
+    if progress != target:
+        step = (now - (moved or now)) / SWITCH_SECONDS
+        progress = min(1, progress + step) if target else max(0, progress - step)
+        add_timer(lambda timer: tab.mark_tab_bar_dirty(), 0.014, False)
+    switches[tab.id] = progress, now if progress != target else None, shortcuts or shown
+    return progress, shortcuts or shown
+
+
+def lerp(old, new, amount):
+    return old + (new - old) * amount
+
+
+def blend(old, new, amount):
+    return sum(round(lerp(old >> shift & 255, new >> shift & 255, amount)) << shift for shift in (16, 8, 0))
+
+
+def put(row, start, pieces, left=0, right=None):
+    right = len(row) if right is None else min(right, len(row))
+    for text, color, _, bold in pieces:
+        for letter in text:
+            # Keep what is behind the letter, skip round ends and double-width letters
+            if letter != " " and max(0, left) <= start < right and wcswidth(letter) == 1 and row[start][0] not in CAPS:
+                row[start] = piece(letter, color, row[start][2], bold)
+            start += wcswidth(letter)
+
+
+def put_pills(row, pills, color):
+    filled = {column for left, right in pills for column in range(max(0, left), min(right, len(row)))}
+    for column in filled:
+        if column - 1 not in filled:
+            row[column] = piece(CAPS[0], color)
+        elif column + 1 not in filled:
+            row[column] = piece(CAPS[1], color)
+        else:
+            row[column] = piece(" ", back=color)
+
+
+def gather_splits(row, center, places, current, gather):
+    # Move the pill to the middle
+    old_left, old_right = places[current]
+    middle = (len(row) - GATHERED_WIDTH + 1) // 2
+    left = round(lerp(old_left, middle, gather))
+    right = round(lerp(old_right, middle + GATHERED_WIDTH, gather))
+    color = blend(PILL, LINE, gather)
+    put_pills(row, [(left, right)], color)
+
+    # Slide the other labels in under it
+    first, last = places[0][0], places[-1][1]
+    put(row, first + left - old_left + round(gather * (old_left - first)), center, right=left)
+    put(row, first + right - old_right - round(gather * (last - old_right)), center, left=right)
+
+    # Fade its own label
+    label = [piece(text, blend(ink, color, gather), bold=bold) for text, ink, _, bold in center]
+    put(row, first + left - old_left, label, left, min(right, left + old_right - old_left) - 2)
+
+
+def fan_keys(row, shortcuts, fan):
+    # Divide the pill into keycaps
+    middle = (len(row) - GATHERED_WIDTH + 1) // 2
+    column = (len(row) - sum(len(key) + len(name) + 4 for key, name in shortcuts)) // 2
+    share = GATHERED_WIDTH / len(shortcuts)
+    keycaps = []
+    for index, (key, name) in enumerate(shortcuts):
+        size = len(key) + 2
+        left = round(lerp(middle + share * index, column, fan))
+        keycaps.append((left, left + round(lerp(max(size, share), size, min(1, fan * 2)))))
+        column += size + len(name) + 2
+    put_pills(row, keycaps, LINE)
+
+    # Unroll the names from them
+    ends = [left - 1 for left, _ in keycaps[1:]] + [len(row)]
+    for (key, name), (left, right), end in zip(shortcuts, keycaps, ends):
+        put(row, left + (right - left - len(key)) // 2, [piece(key, blend(LINE, TEXT, fan), bold=True)])
+        put(row, right + 1, [piece(name)], right=min(end, right + 1 + round(len(name) * fan)))
+
+
+def switch_pieces(columns, left, center, right, places, current, shortcuts, progress):
+    # Splits gather in the middle, then keys fan out
+    row = [piece(" ")] * columns
+    if progress < GATHERED:
+        gather_splits(row, center, places, current, (progress / GATHERED) ** 2)
+    else:
+        fan_keys(row, shortcuts, 1 - ((1 - progress) / (1 - GATHERED)) ** 3)
+
+    # Sides slide out, then the keyboard slides in
+    away = min(1, progress * 2) ** 2
+    put(row, 1 - round(away * (width(left) + 1)), left)
+    put(row, columns - width(right) - 1 + round(away * (width(right) + 1)), right)
+    if progress > 0.5:
+        icon, color = KEYBOARD
+        put(row, round(lerp(1, -2, (2 - 2 * progress) ** 3)), [piece(icon, color, bold=True)])
+    return row
+
+
 # Replaces kitty's own clicks: left click goes to a split, the rest do nothing
 click_places = {}
 
@@ -235,22 +334,29 @@ def draw_tab(draw_data, screen, tab_data, before, max_title_length, index, is_la
     left, right = mode_pieces()
     if screen.columns - 2 * width(right) < 13 * len(tab.windows.groups):
         right = []  # no room for the mode's keys
-    center, places = shortcut_pieces(), []
-    if not center:
-        center, places = split_pieces(tab, screen.columns - 2 * max(width(left), width(right)))
-        current = tab.windows.groups.index(tab.windows.active_group)
-        center = add_pill(center, *slide_pill(tab, places[current][:2]))
+    center, places = split_pieces(tab, screen.columns - 2 * max(width(left), width(right)))
     start = max(0, (screen.columns - width(center)) // 2)
-    click_places[tab.id] = [(start + first, start + last, window_id) for first, last, window_id in places]
+    places = [(start + first, start + last, window_id) for first, last, window_id in places]
 
     # Show folder and git if there is room
-    if places and not left:
+    if not left:
         left, right = side_pieces(tab)
         if start < max(width(left), width(right)) + 3:
             left, right = [], []
 
+    # Draw the switch to the keys and back
+    current = tab.windows.groups.index(tab.windows.active_group)
+    progress, shortcuts = get_switch(tab)
+    click_places[tab.id] = [] if progress else places
+    if progress:
+        pills.pop(tab.id, None)
+        spots = [place[:2] for place in places]
+        draw(screen, 0, switch_pieces(screen.columns, left, center, right, spots, current, shortcuts, progress))
+        return screen.cursor.x
+
     # Draw
+    pill = [edge - start for edge in slide_pill(tab, places[current][:2])]
     draw(screen, 1, left)
-    draw(screen, start, center)
+    draw(screen, start, add_pill(center, *pill))
     draw(screen, screen.columns - width(right) - 1, right)
     return screen.cursor.x
