@@ -6,15 +6,15 @@ from kitty.fast_data_types import wcswidth
 from kitty.tab_bar import as_rgb
 
 BAR, PILL, TEXT, MUTED = 0x1F252E, 0x343C4A, 0xFFFFFF, 0xA3ADBF
-CAPS = "\ue0b6", "\ue0b4"
+CAPS = "", ""
 ALIASES = {"v": "nvim", "vim": "nvim"}
-ICONS = {"nvim": "\ue6ae", "claude": "\U000f0ae2"}
-TERMINAL, FOLDER = "\uf489", "\U000f024b"
-FINISHED = ("\uf00c", 0x99C291)
-FAILED = ("\uf00d", 0xE07A84)
+ICONS = {"nvim": "", "claude": "󰫢"}
+TERMINAL, FOLDER = "", "󰉋"
+FINISHED = ("", 0x99C291)
+FAILED = ("", 0xE07A84)
 MODES = {
-    "resize": ("\U000f084e", "Resize", 0xF0C884, [("hjkl", "move divider"), ("esc", "done")]),
-    "move": ("\U000f04e1", "Move", 0xD3A8C6, [("hjkl", "swap split"), ("esc", "done")]),
+    "resize": ("󰡎", "Resize", 0xF0C884, [("hjkl", "move divider"), ("esc", "done")]),
+    "move": ("󰓡", "Move", 0xD3A8C6, [("hjkl", "swap split"), ("esc", "done")]),
 }
 
 
