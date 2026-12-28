@@ -10,7 +10,7 @@ hl.bind(mod .. " + R",      hl.dsp.exec_cmd(constants.menu),         { descripti
 hl.bind(mod .. " + P",      hl.dsp.exec_cmd("hyprpicker -a"),        { description = "Pick a colour" })
 
 -- Screenshots
-hl.bind(mod .. " + SHIFT + S",        hl.dsp.exec_cmd([[grim -g "$(slurp)" - | wl-copy]]), { description = "Screenshot area to clipboard" })
+hl.bind(mod .. " + SHIFT + S",        hl.dsp.exec_cmd("flameshot gui"), { description = "Screenshot area and annotate" })
 hl.bind(mod .. " + CTRL + SHIFT + S", hl.dsp.exec_cmd([[grim -g "$(slurp)" ~/Pictures/screenshot-$(date +%Y%m%d-%H%M%S).png]]), { description = "Screenshot area to file" })
 
 -- Windows
