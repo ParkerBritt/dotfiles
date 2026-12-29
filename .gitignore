@@ -7,3 +7,4 @@ tmux/.tmux/plugins
 zjstatus.wasm
 *secrets*
 *secret*
+__pycache__
