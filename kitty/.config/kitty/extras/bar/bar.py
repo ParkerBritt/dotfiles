@@ -1,10 +1,17 @@
 # Bottom bar: folder on the left, splits in the middle, git on the right. Modes take over both sides
 import os
+import re
 import subprocess
+import tempfile
 import time
+from typing import NamedTuple
 
+from kitty import borders
 from kitty.boss import get_boss
-from kitty.fast_data_types import GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, add_timer, wcswidth
+from kitty.fast_data_types import (
+    DECAWM, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, Screen, add_timer, current_focused_os_window_id,
+    redirect_mouse_handling, set_borders_rects, set_window_title_bar_render_data, viewport_for_window, wcswidth,
+)
 from kitty.tab_bar import as_rgb
 from kitty.tabs import TabManager
 
@@ -26,7 +33,13 @@ ICONS = {
 }
 TERMINAL, FOLDER, BRANCH = "", "󰉋", ""
 KEYBOARD = "󰌌", 0x92B6B4
-CHANGED = 0xF0C884
+GREEN, YELLOW, RED, LIGHT = 0x99C291, 0xF0C884, 0xD4878C, 0xC2C8D2
+REPO, FILES, COMMIT = "\uf401", "\uf4a5", "\uf417"
+CHANGED, NEW, DELETED, RENAMED, CONFLICT = "\uf111", "\uf055", "\uf056", "\uf0a9", "\uf06a"
+FETCH_SECONDS = 300
+OPEN_FETCH_SECONDS = 10  # the same, when you open the popup
+POPUP_WIDTH = 38
+POPUP_FILES = 6
 FINISHED = ("", 0x99C291)
 FAILED = ("", 0xE07A84)
 MODES = {
@@ -71,27 +84,135 @@ def shorten(text, limit):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-# Last git check of each folder: time, branch, has changes
-checks = {}
+class File(NamedTuple):
+    path: str
+    icon: str
+    is_staged: bool
 
 
-def check_git(tab, folder):
-    # Run in the background
-    command = 'git --no-optional-locks -C "$0" status --porcelain --branch | head -2'
-    process = subprocess.Popen(["sh", "-c", command, folder], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+class Status(NamedTuple):
+    repo: str = ""
+    branch: str = ""
+    upstream: str = ""
+    behind: int = 0
+    ahead: int = 0
+    files: list = []
+    counts: dict = {}  # lines added and removed in each file, only while the popup is open
+    commit: str = ""
+    fetch_failed: bool = False
+
+
+# Last git check of each folder: time, status. And when the bar last fetched it
+checks, fetches = {}, {}
+fetching = set()
+
+# Prints the folder, when the last fetch was and its size (empty if it failed), the status and the last commit
+CHECK = """
+cd "$0" && root=$(git rev-parse --show-toplevel) && cd "$root" || exit
+export GIT_OPTIONAL_LOCKS=0
+pwd; printf "\\1"
+stat -c "%Y %s" "$(git rev-parse --git-path FETCH_HEAD)" || echo 0 1; printf "\\1"
+git status --porcelain --branch -z; printf "\\1"
+git log -1 --format="%ct %s"; printf "\\1"
+"""
+# Lines added and removed, new files need their own diff
+COUNT = f"""
+git diff HEAD --numstat -z
+git ls-files --others --exclude-standard --directory -z | head -z -n {POPUP_FILES} |
+    xargs -0 -r -n 1 git -c core.bigFileThreshold=50m diff --no-index --numstat -z -- /dev/null
+"""
+FETCH = 'timeout 60 git -C "$0" fetch --quiet\n'
+NO_PASSWORDS = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS_REQUIRE": "never"}
+
+
+def parse_files(entries):
+    files = []
+    for entry in entries:
+        code, path = entry[:2], entry[3:]
+        if "U" in code or code in ("AA", "DD"):
+            icon = CONFLICT
+        elif "D" in code:
+            icon = DELETED
+        elif code[0] in "?A":
+            icon = NEW
+        elif "R" in code:
+            icon = RENAMED
+            next(entries)  # its old name
+        else:
+            icon = CHANGED
+        files.append(File(path, icon, code[0] not in " ?" and code[1] == " " and icon != CONFLICT))
+    return sorted(files, key=lambda file: (file.icon != CONFLICT, not file.is_staged))
+
+
+def parse_counts(entries):
+    counts = {}
+    for entry in entries:
+        added, removed, path = entry.split("\t", 2)
+        if not path:
+            next(entries)  # its old name
+            path = next(entries)
+        counts[path] = None if added == "-" else (int(added), int(removed))  # none for binary files
+    return counts
+
+
+def parse_status(output):
+    # Gives the status and when the last fetch was
+    if "\1" not in output:
+        return Status(), 0  # not a git folder
+    folder, fetch, status, commit, counts = output.split("\1")
+    fetched, size = map(int, fetch.split())
+    branch, *entries = status.split("\0")[:-1]
+    names = re.match(r"## (?:No commits yet on )?(.+?)(?:\.\.\.(\S+)|\s|$)", branch)
+    behind, ahead = (re.search(rf"{word} (\d+)", branch) for word in ("behind", "ahead"))
+    return Status(
+        os.path.basename(folder.strip()),
+        names[1],
+        "" if branch.endswith("[gone]") else names[2] or "",
+        int(behind[1]) if behind else 0,
+        int(ahead[1]) if ahead else 0,
+        parse_files(iter(entries)),
+        parse_counts(iter(counts.split("\0")[:-1])),
+        commit.strip(),
+        not size,
+    ), fetched
+
+
+def check_git(tab, folder, fetch_seconds=FETCH_SECONDS, fetch=False):
+    # Run in the background, never asking for a password
+    command = (FETCH if fetch else "") + CHECK + (COUNT if tab.id in popups else "")
+    output = tempfile.TemporaryFile("w+", errors="replace")
+    process = subprocess.Popen(
+        ["sh", "-c", command, folder],
+        stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+        env={**os.environ, **NO_PASSWORDS}, start_new_session=True,
+    )
 
     def collect(timer):
         if process.poll() is None:
             add_timer(collect, 0.05, False)
             return
-
-        # First line is the branch, a second one means changes
-        branch, *changes = process.communicate()[0].splitlines() or [""]
-        branch = branch[3:].removeprefix("No commits yet on ").split("...")[0].split(" ")[0]
-        checks[folder] = time.monotonic(), branch, bool(changes)
+        output.seek(0)
+        status, fetched = parse_status(output.read())
+        output.close()
+        if fetch:
+            fetching.discard(folder)
+        elif folder in fetching:
+            status = status._replace(fetch_failed=False)  # git empties its record until the fetch is done
+        checks[folder] = time.monotonic(), status
         tab.mark_tab_bar_dirty()
 
+        # Fetch if the last one is old, to know about new commits on the remote
+        if status.upstream and time.time() - max(fetched, fetches.get(folder, 0)) > fetch_seconds:
+            fetches[folder] = time.time()
+            fetching.add(folder)
+            check_git(tab, folder, fetch=True)
+
     add_timer(collect, 0.01, False)
+
+
+def get_status(tab):
+    folder = tab.windows.active_group.windows[-1].child.current_cwd
+    return checks.get(folder, (0, Status()))[1]
 
 
 def side_pieces(tab):
@@ -102,15 +223,19 @@ def side_pieces(tab):
 
     # Check git after a command, or if the last check is old
     now = time.monotonic()
-    checked, branch, changed = checks.get(folder, (0, "", False))
+    checked, status = checks.get(folder, (0, Status()))
     if checked < max(now - 5, getattr(window, "command_finished", 0)):
-        checks[folder] = now, branch, changed
+        checks[folder] = now, status
         check_git(tab, folder)
 
-    # Folder on the left, branch on the right
-    right = [piece(f"{BRANCH} {shorten(branch, 20)}")] if branch else []
-    if changed:
-        right.append(piece(" ●", CHANGED))
+    # Folder on the left, branch on the right with arrows for the remote and a dot for your files
+    right = [piece(f"{BRANCH} {shorten(status.branch, 20)}")] if status.branch else []
+    if status.behind:
+        right.append(piece(" ↓", RED))
+    if status.ahead:
+        right.append(piece(" ↑"))
+    if status.files:
+        right.append(piece(" ●", GREEN if all(file.is_staged for file in status.files) else YELLOW))
     return [piece(f"{FOLDER} {shorten(get_folder(window), 20)}")], right
 
 
@@ -296,7 +421,157 @@ def switch_pieces(columns, left, center, right, places, current, shortcuts, prog
     return row
 
 
-# Replaces kitty's own clicks: left click goes to a split, the rest do nothing
+def get_age(seconds):
+    minutes = int(time.time() - seconds) // 60
+    for size, name in ((1440, "d"), (60, "h"), (1, "min")):
+        if minutes >= size:
+            return f"{minutes // size} {name} ago"
+    return "just now"
+
+
+def count_columns(files, counts):
+    # Lines added and removed in two left aligned columns, or a note over both
+    lines = [counts.get(file.path, (0, 0)) for file in files]
+    added = [f"+{pair[0]}" if pair and pair[0] else "" for pair in lines]
+    removed = [f"-{pair[1]}" if pair and pair[1] else "" for pair in lines]
+    added_width = max(map(len, added))
+    if added_width and any(removed):
+        added_width += 1  # gap
+
+    columns = []
+    for file, pair, more, less in zip(files, lines, added, removed):
+        if file.icon == CONFLICT:
+            columns.append([piece("conflict", RED)])
+        elif pair is None:
+            columns.append([piece("binary")])
+        else:
+            columns.append([piece(more.ljust(added_width), GREEN), piece(less, RED)])
+    widest = max(map(width, columns))
+    return [[*pieces, piece(" " * (widest - width(pieces)))] for pieces in columns]
+
+
+def file_row(file, right):
+    # Only the name, folders keep their slash
+    color = RED if file.icon == CONFLICT else GREEN if file.is_staged else YELLOW
+    name = re.search(r"[^/]*/?$", file.path)[0]
+    return [piece(f"{file.icon} ", color), piece(shorten(name, POPUP_WIDTH - 7 - width(right)), LIGHT)], right
+
+
+def popup_rows(status, limit):
+    # Each row has a left and a right side
+    space = POPUP_WIDTH - 6
+    branch = shorten(status.branch, space - 8)
+    rows = [
+        ([piece(f"{BRANCH} {branch}", TEXT, bold=True)], [piece(shorten(status.repo, space - len(branch) - 1))]),
+        (
+            [piece(f"{REPO} {shorten(status.upstream or 'not on a remote', space - 13)}")],
+            [piece("fetch failed", RED)] if status.upstream and status.fetch_failed else [],
+        ),
+    ]
+
+    # What there is to do
+    remote = [("↓ To pull", status.behind, RED), ("↑ To push", status.ahead, TEXT)]
+    remote = [
+        ([piece(label)], [piece(f"{number} commit{'s' * (number > 1)}", color)])
+        for label, number, color in remote if number
+    ]
+    if remote:
+        rows += [([], []), *remote]
+    files = status.files
+    if files:
+        staged = sum(file.is_staged for file in files)
+        header = [piece(f"{FILES} "), piece("Files", TEXT)]
+        shown = files if len(files) <= limit else files[:limit - 1]
+        rows += [
+            ([], []),
+            (header, [piece(f"{staged} / {len(files)} staged", GREEN if staged == len(files) else MUTED)]),
+            ([piece("─" * (POPUP_WIDTH - 4), LINE)], []),
+            *map(file_row, shown, count_columns(shown, status.counts)),
+        ]
+        if len(shown) < len(files):
+            rows.append(([piece(f"+ {len(files) - len(shown)} more")], []))
+
+    # Otherwise the last commit
+    if not remote and not files and status.commit:
+        seconds, _, subject = status.commit.partition(" ")
+        rows += [
+            ([], []),
+            ([piece(f"{COMMIT} "), piece("Last commit", TEXT)], [piece(get_age(int(seconds)))]),
+            ([piece(shorten(subject, POPUP_WIDTH - 4), LIGHT)], []),
+        ]
+    return [([], []), *rows, ([], [])]
+
+
+# The open popup of each tab: the split that draws it, its screen and its edges
+popups = {}
+
+
+def update_popup(tab, is_open):
+    # Remove the old one
+    was_open = tab.id in popups
+    if was_open:
+        window_id, screen, _ = popups.pop(tab.id)
+        set_window_title_bar_render_data(tab.os_window_id, tab.id, window_id, screen, 0, 0, 0, 0)
+
+    # Place it above the git status, if it fits
+    central, _, _, _, cell_width, cell_height = viewport_for_window(tab.os_window_id)
+    lines = (central.bottom - central.top) // cell_height
+    rows = popup_rows(get_status(tab), max(2, min(POPUP_FILES, lines - 11)))
+    right, bottom = central.right - cell_width, central.bottom - cell_height // 2
+    left, top = right - POPUP_WIDTH * cell_width, bottom - len(rows) * cell_height
+    is_open = is_open and left > central.left and top > central.top
+    if is_open:
+        screen = Screen(None, len(rows), POPUP_WIDTH, 0, cell_width, cell_height)
+        screen.reset_mode(DECAWM)
+        for index, (start, end) in enumerate(rows):
+            screen.cursor.y = index
+            draw(screen, 0, [piece(" " * POPUP_WIDTH)])
+            draw(screen, 2, start)
+            draw(screen, POPUP_WIDTH - 2 - width(end), end)
+
+        # Kitty has no floating windows, so use the title bar of the newest split, which is drawn last
+        window_id = max(group.active_window_id for group in tab.windows.iter_visible_groups())
+        edges = left, top, right, bottom
+        set_window_title_bar_render_data(tab.os_window_id, tab.id, window_id, screen, *edges)
+        popups[tab.id] = window_id, screen, edges
+
+        # Get the newest status when it opens
+        if not was_open:
+            check_git(tab, tab.windows.active_group.windows[-1].child.current_cwd, OPEN_FETCH_SECONDS)
+
+    # Any click closes it
+    redirect_mouse_handling(is_open)
+    get_boss().mouse_handler = close_popup if is_open else None
+    tab.relayout_borders()
+
+
+def close_popup(event):
+    mappings = get_boss().mappings
+    if event.button >= 0 and event.action == GLFW_PRESS or mappings.current_keyboard_mode_name != "git":
+        mappings.pop_keyboard_mode_if_is("git")
+        redirect_mouse_handling(False)
+
+
+def set_borders(os_window_id, tab_id, rects):
+    if tab_id in popups:
+        # Rounded borders are drawn over everything, so make the ones that cross the popup square
+        left, top, right, bottom = popups[tab_id][2]
+        for index, rect in enumerate(rects):
+            overlaps = rect.left < right and rect.right > left and rect.top < bottom and rect.bottom > top
+            around = rect.left < left and rect.right > right and rect.top < top and rect.bottom > bottom
+            if rect.radius and overlaps and not around:
+                rects[index - 4:index + 1] = [*(edge._replace(render=True) for edge in rects[index - 4:index]), rect._replace(radius=0, thickness=0)]
+
+        # Add the popup's own
+        color = LINE << 8 | borders.BorderColor.window_bg
+        rects.append(borders.Border(left - 1, top - 1, right + 1, bottom + 1, color, render=False, radius=14, thickness=2))
+    set_borders_rects(os_window_id, tab_id, rects)
+
+
+borders.set_borders_rects = set_borders
+
+
+# Replaces kitty's own clicks: left click goes to a split or opens the git popup, the rest do nothing
 click_places = {}
 
 
@@ -306,7 +581,9 @@ def click_bar(manager, x, y, button, modifiers, action):
     bar, boss = manager.tab_bar, get_boss()
     column = (x - bar.window_geometry.left) // bar.cell_width
     for left, right, window_id in click_places.get(manager.active_tab.id, []):
-        if left <= column < right:
+        if left <= column < right and window_id is None:
+            boss.mappings.push_keyboard_mode("git")
+        elif left <= column < right:
             boss.set_active_window(boss.window_id_map[window_id])
 
 
@@ -343,6 +620,14 @@ def draw_tab(draw_data, screen, tab_data, before, max_title_length, index, is_la
         left, right = side_pieces(tab)
         if start < max(width(left), width(right)) + 3:
             left, right = [], []
+        elif right:
+            places.append((screen.columns - width(right) - 2, screen.columns, None))
+
+    # Show the popup in git mode
+    is_open = get_boss().mappings.current_keyboard_mode_name == "git" and bool(get_status(tab).branch)
+    is_open = is_open and tab.os_window_id == current_focused_os_window_id()
+    if is_open or tab.id in popups:
+        update_popup(tab, is_open)
 
     # Draw the switch to the keys and back
     current = tab.windows.groups.index(tab.windows.active_group)
@@ -350,7 +635,7 @@ def draw_tab(draw_data, screen, tab_data, before, max_title_length, index, is_la
     click_places[tab.id] = [] if progress else places
     if progress:
         pills.pop(tab.id, None)
-        spots = [place[:2] for place in places]
+        spots = [place[:2] for place in places if place[2]]
         draw(screen, 0, switch_pieces(screen.columns, left, center, right, spots, current, shortcuts, progress))
         return screen.cursor.x
 
@@ -358,5 +643,9 @@ def draw_tab(draw_data, screen, tab_data, before, max_title_length, index, is_la
     pill = [edge - start for edge in slide_pill(tab, places[current][:2])]
     draw(screen, 1, left)
     draw(screen, start, add_pill(center, *pill))
-    draw(screen, screen.columns - width(right) - 1, right)
+    if tab.id in popups:
+        right = add_pill([piece(" "), *right, piece(" ")], 0, width(right) + 2)
+        draw(screen, screen.columns - width(right), right)
+    else:
+        draw(screen, screen.columns - width(right) - 1, right)
     return screen.cursor.x
