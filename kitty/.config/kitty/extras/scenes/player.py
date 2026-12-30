@@ -28,7 +28,7 @@ from kitty.tab_bar import as_rgb
 from kitty.utils import log_error
 from kitty.window import Window
 
-# Kitty can't use the compiled files numpy comes with, so keep our own, or it's compiled again for every window
+# Kitty can't use the compiled files numpy comes with, so keep our own, or it's compiled again each time kitty starts
 sys.pycache_prefix = str(Path(cache_dir()) / "pycache")
 sys.path.append(str(Path(__file__).parent))
 from scene_dates import scene_on  # noqa: E402
